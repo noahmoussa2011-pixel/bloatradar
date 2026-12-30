@@ -4,59 +4,90 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish release for"
+        required: true
+        default: "v0.1.0"
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: zip
-    runs-on: ${{ matrix.os }}
+  build-linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package (Unix)
-        if: matrix.archive == 'tar.gz'
-        shell: bash
+      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - name: Package
         run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/bloatradar README.md LICENSE dist/
-          tar -czf bloatradar-${{ github.ref_name }}-${{ matrix.target }}.tar.gz -C dist bloatradar README.md LICENSE
-      - name: Package (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/bloatradar.exe, README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath bloatradar-${{ github.ref_name }}-${{ matrix.target }}.zip
+          cp target/x86_64-unknown-linux-gnu/release/bloatradar README.md LICENSE dist/
+          tar -czf "bloatradar-${TAG}-x86_64-unknown-linux-gnu.tar.gz" -C dist bloatradar README.md LICENSE
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
-          path: |
-            bloatradar-*.tar.gz
-            bloatradar-*.zip
+          name: release-linux-x86_64
+          path: bloatradar-*.tar.gz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/bloatradar.exe, README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "bloatradar-$tag-x86_64-pc-windows-msvc.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: bloatradar-*.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target aarch64-apple-darwin
+      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Package
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            rm -rf dist && mkdir -p dist
+            cp "target/${target}/release/bloatradar" README.md LICENSE dist/
+            tar -czf "bloatradar-${TAG}-${target}.tar.gz" -C dist bloatradar README.md LICENSE
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: bloatradar-*.tar.gz
 
   publish:
-    needs: build
+    needs: [build-linux, build-windows, build-macos]
+    if: ${{ !cancelled() && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -68,5 +99,6 @@ jobs:
         run: sha256sum bloatradar-* > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
           generate_release_notes: true
